@@ -1,6 +1,6 @@
 # Báo cáo Lab Day 17 — Agent Knowledge Base
 
-**Họ tên:** Mai Huy Hoạt · **MSSV:** 221001786 · **Provider / model:** `LLM_PROVIDER=openai`, `MODEL_STRONG=gpt-5.6-terra`, `MODEL_FAST=gpt-5.6-luna`
+**Họ tên:** Mai Huy Hoạt · **MSSV:** 2A202603656 · **Provider / model:** `LLM_PROVIDER=openai`, `MODEL_STRONG=gpt-5.6-terra`, `MODEL_FAST=gpt-5.6-luna`
 
 ## 0. Đọc repo (mục 0.1)
 

@@ -18,7 +18,7 @@ from functools import lru_cache
 
 from . import llm
 from .flat_rag import generate
-from .graph_build import canon, load
+from .graph_build import ENTITY_TYPES, canon, load
 from .retriever import get_retriever, tokenize
 
 SKIP_RELATIONS = {"IN_SECTION", "NEXT", "MEMBER_OF"}   # structural: they connect everything to everything
@@ -45,7 +45,26 @@ def seeds(question: str, g=None, k_pages: int = 3) -> list[str]:
     """
     g = g or graph()
     # Part 6 — TODO: label match in the question + BM25 page seeds
-    raise NotImplementedError("TODO(Part 6): label match in the question + BM25 page seeds")
+    q_canon = re.sub(r"\(\s*\)", "", canon(question))
+    seeds: list[str] = []
+    labels = []
+    for n, d in g.nodes(data=True):
+        if d.get("type") == "Symbol" or d.get("type") in ENTITY_TYPES:
+            label = canon(d.get("label", ""))
+            if label:
+                labels.append((label, n))
+    for label, n in sorted(labels, key=lambda x: -len(x[0])):
+        if len(label) < 4 and " " not in label:
+            continue                    # single short words match too much
+        pattern = r"(?<![a-z0-9.])" + re.escape(label) + r"(?![a-z0-9])"
+        if re.search(pattern, q_canon):
+            if n not in seeds:
+                seeds.append(n)
+    for chunk in get_retriever().search(question, k_pages):
+        page_id = f"page:{chunk['slug']}"
+        if page_id in g and page_id not in seeds:
+            seeds.append(page_id)
+    return seeds
 
 
 # --------------------------------------------------------------------------- expand
@@ -56,7 +75,37 @@ def expand(g, start: list[str], hops: int = 2) -> tuple[set[str], list[tuple]]:
     (seeds are always expanded). Returns (visited nodes, list of traversed edges as
     (u, v, data) tuples, each edge once)."""
     # Part 6 — TODO: BFS over in+out edges with relation filter and hub cut-off
-    raise NotImplementedError("TODO(Part 6): BFS over in+out edges with relation filter and hub cut-off")
+    visited = set(start)
+    traversed: list[tuple] = []
+    seen_edges: set[tuple] = set()
+    frontier = list(start)
+    seed_set = set(start)
+    for _ in range(hops):
+        nxt = []
+        for node in frontier:
+            if node not in g:
+                continue
+            if node not in seed_set and g.degree(node) > HUB_DEGREE:
+                continue                # reached, but not expanded further
+            neighbours = []
+            for u, v, d in g.out_edges(node, data=True):
+                neighbours.append((u, v, d))
+            for u, v, d in g.in_edges(node, data=True):
+                neighbours.append((v, u, d))     # reverse the in-edge so (u, v) = (node, other)
+            for u, v, d in neighbours:
+                if d.get("relation") in SKIP_RELATIONS:
+                    continue
+                edge_key = (u, v, d.get("relation"), d.get("source"))
+                if edge_key not in seen_edges:
+                    seen_edges.add(edge_key)
+                    traversed.append((u, v, d))
+                if v not in visited:
+                    visited.add(v)
+                    nxt.append(v)
+        frontier = nxt
+        if not frontier:
+            break
+    return visited, traversed
 
 
 # --------------------------------------------------------------------------- textualize
@@ -78,7 +127,38 @@ def textualize(g, question: str, nodes: set[str], edges: list[tuple]) -> tuple[s
       Format passages as "[slug] text" so generate() can cite them.
     """
     # Part 6 — TODO: rank + format facts, then attach one passage per top page
-    raise NotImplementedError("TODO(Part 6): rank + format facts, then attach one passage per top page")
+    question_tokens = set(tokenize(question))
+    keep_relations = {"RELATED", "LINKS_TO", "MENTIONS"}
+    scored = []
+    for u, v, d in edges:
+        if d.get("layer") == "llm" or d.get("relation") in keep_relations:
+            scored.append((_edge_score(d, question_tokens, g, u, v), u, v, d))
+    scored.sort(key=lambda x: -x[0])
+
+    lines, cited = [], {}
+    for _, u, v, d in scored[:MAX_FACTS]:
+        source = d.get("source", "")
+        if source and f"page:{source}" not in g:
+            source = ""             # RELATED/MENTIONS edges carry a synthetic source, not a page
+        evidence = d.get("evidence", "")
+        line = f"{_label(g, u)} -[{d.get('relation')}]-> {_label(g, v)}   [{source}]"
+        if evidence:
+            line += f' "{evidence[:160]}"'
+        lines.append(line)
+        if source:
+            cited[source] = cited.get(source, 0) + 1
+    context = "Knowledge graph facts:\n" + ("\n".join(lines) or "(no semantic facts found)")
+
+    pages = [s for s, _ in sorted(cited.items(), key=lambda kv: -kv[1])][:MAX_PAGES]
+    retriever = get_retriever()
+    passages = []
+    for slug in pages:
+        hits = [c for c in retriever.search(question, 30) if c["slug"] == slug]
+        if hits:
+            passages.append(f"[{slug}] {hits[0]['text']}")
+    if passages:
+        context += "\n\nPassages:\n" + "\n\n".join(passages)
+    return context, pages
 
 
 # --------------------------------------------------------------------------- answer

@@ -44,7 +44,9 @@ def page_recall(pages: list[str], gold: list[str]) -> float | None:
     """Fraction of gold pages that appear in `pages`. None when there are no gold pages
     (unanswerable questions), so they do not distort the average."""
     # Part 7 — TODO: recall over gold pages, None for empty gold
-    raise NotImplementedError("TODO(Part 7): recall over gold pages, None for empty gold")
+    if not gold:
+        return None
+    return len(set(gold) & set(pages)) / len(set(gold))
 
 
 JUDGE_SYSTEM = """You grade answers about a software SDK against a reference answer.
@@ -65,7 +67,34 @@ def judge(q: dict, answer: str) -> dict:
     Shortcut without an LLM call: for an unanswerable question, an answer containing ABSTAIN
     scores 1. Clamp anything unexpected to the nearest allowed value."""
     # Part 7 — TODO: abstention shortcut, prompt, parse, clamp
-    raise NotImplementedError("TODO(Part 7): abstention shortcut, prompt, parse, clamp")
+    if q["type"] == "unanswerable" and ABSTAIN in answer.lower():
+        return {"score": 1.0, "reason": "declines: the documentation does not cover this"}
+
+    reference = q.get("expected", "")
+    if isinstance(reference, list):
+        reference = "\n".join(f"- {item}" for item in reference)
+    prompt = f"""Question: {q['question']}
+
+Reference answer:
+{reference}
+
+Answer to grade:
+{answer}
+
+Return the JSON object."""
+    raw = llm.chat(prompt, system=JUDGE_SYSTEM, tier="strong", max_tokens=300)
+    data = llm.parse_json(raw, default={})
+    score, reason = 0.0, ""
+    if isinstance(data, dict):
+        try:
+            score = float(data.get("score"))
+        except (TypeError, ValueError):
+            score = 0.0
+        reason = str(data.get("reason") or "")
+    elif data is not None:
+        reason = str(data)
+    score = min((0.0, 0.5, 1.0), key=lambda allowed: abs(allowed - score))
+    return {"score": score, "reason": reason}
 
 
 # --------------------------------------------------------------------------- run
